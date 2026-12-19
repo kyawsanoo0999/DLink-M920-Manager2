@@ -1,355 +1,276 @@
-
 package com.dlink.m920manager
 
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
-import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-
-    private val routerUrl = "http://192.168.0.1"
-
     private val bg = Color.rgb(10, 20, 36)
     private val cardColor = Color.rgb(21, 36, 57)
     private val blue = Color.rgb(35, 119, 220)
     private val green = Color.rgb(35, 190, 120)
     private val white = Color.WHITE
     private val muted = Color.rgb(160, 177, 198)
-
+    private val executor = Executors.newSingleThreadExecutor()
+    private val handler = Handler(Looper.getMainLooper())
+    private var api: M920Api? = null
+    private var lastUsername = ""
+    private var connected = false
     private lateinit var root: LinearLayout
-    private lateinit var bandChecks: MutableMap<Int, CheckBox>
+    private lateinit var statusText: TextView
+    private lateinit var detailText: TextView
+    private lateinit var refreshButton: Button
+    private val values = linkedMapOf<String, TextView>()
 
-    private fun dp(v: Int): Int =
-        (v * resources.displayMetrics.density).toInt()
-
-    private fun background(color: Int, radius: Int = 14): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
+    private val autoRefresh = object : Runnable {
+        override fun run() {
+            if (connected) refreshData()
+            handler.postDelayed(this, 15000)
         }
     }
 
-    private fun text(
-        value: String,
-        size: Float = 14f,
-        color: Int = white,
-        bold: Boolean = false
-    ): TextView {
-        return TextView(this).apply {
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun label(value: String, size: Float = 14f, color: Int = white, bold: Boolean = false) =
+        TextView(this).apply {
             text = value
             textSize = size
             setTextColor(color)
             if (bold) setTypeface(null, Typeface.BOLD)
         }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        setBackgroundColor(cardColor)
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
     }
 
-    private fun card(): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(15), dp(16), dp(15))
-            background = this@MainActivity.background(cardColor)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(14)
-            }
-        }
-    }
-
-    private fun addLine(
-        parent: LinearLayout,
-        label: String,
-        value: String
-    ) {
+    private fun addMetric(parent: LinearLayout, name: String, key: String) {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(7), 0, dp(7))
         }
-
-        val left = text(label, 13f, muted)
-        val right = text(value, 13f, white, true)
-
-        row.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(right)
-
+        row.addView(label(name, 13f, muted), LinearLayout.LayoutParams(0, -2, 1f))
+        val value = label("--", 14f, white, true)
+        values[key] = value
+        row.addView(value)
         parent.addView(row)
     }
 
-    private fun heading(value: String): TextView {
-        return text(value, 17f, white, true).apply {
-            setPadding(0, 0, 0, dp(12))
-        }
-    }
-
-    private fun makeButton(
-        label: String,
-        action: () -> Unit
-    ): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            setOnClickListener { action() }
-        }
+    private fun button(caption: String, action: () -> Unit) = Button(this).apply {
+        text = caption
+        isAllCaps = false
+        setOnClickListener { action() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        showDashboard()
+        buildDashboard()
+        showLoginDialog()
+        handler.postDelayed(autoRefresh, 15000)
     }
 
-    private fun showDashboard() {
+    private fun buildDashboard() {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(bg)
             isFillViewport = true
         }
-
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(24), dp(16), dp(20))
             setBackgroundColor(bg)
         }
-
         scroll.addView(root)
+        root.addView(label("D-LINK", 13f, blue, true))
+        root.addView(label("M920 Manager", 26f, white, true))
+        root.addView(label("Live Router & LTE Signal Monitor", 13f, muted))
+        root.addView(View(this), LinearLayout.LayoutParams(1, dp(18)))
 
-        // HEADER
-        root.addView(text("D-LINK", 13f, blue, true))
-        root.addView(
-            text("M920 Manager", 26f, white, true).apply {
-                setPadding(0, dp(3), 0, dp(4))
-            }
-        )
-        root.addView(text("Router Control Dashboard", 13f, muted))
+        val status = card()
+        status.addView(label("Router Connection", 17f, white, true))
+        statusText = label("●  Not connected", 15f, muted, true)
+        statusText.setPadding(0, dp(10), 0, dp(5))
+        status.addView(statusText)
+        detailText = label("Connect to Wi-Fi of DWR-M920, then sign in.", 12f, muted)
+        status.addView(detailText)
+        root.addView(status)
 
-        addSpace(18)
+        val network = card()
+        network.addView(label("Network Information", 17f, white, true))
+        addMetric(network, "Network / RAT", "network")
+        addMetric(network, "Operator Code", "operator")
+        addMetric(network, "LTE Band", "band")
+        addMetric(network, "EARFCN", "earfcn")
+        addMetric(network, "Cell ID", "cell")
+        addMetric(network, "PCI", "pci")
+        addMetric(network, "Router IP", "ip")
+        addMetric(network, "Connected Wi-Fi Clients", "clients")
+        root.addView(network)
 
-        // CONNECTION STATUS
-        val statusCard = card()
-        statusCard.addView(heading("Connection Status"))
+        val signal = card()
+        signal.addView(label("Live LTE Signal", 17f, white, true))
+        addMetric(signal, "RSRP", "rsrp")
+        addMetric(signal, "RSRQ", "rsrq")
+        addMetric(signal, "RSSI", "rssi")
+        addMetric(signal, "SINR", "sinr")
+        addMetric(signal, "Modem CSQ", "csq")
+        addMetric(signal, "Connection Uptime", "uptime")
+        signal.addView(label("Signal values are read from Quectel EC200T AT commands. RF-Margin is not exposed by the verified commands.", 11f, muted))
+        root.addView(signal)
 
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val statusDot = text("●", 22f, green, true)
-        statusRow.addView(statusDot)
-        statusRow.addView(
-            text("  Router status not checked", 15f, white, true)
-        )
-        statusCard.addView(statusRow)
-        statusCard.addView(
-            text(
-                "Connect to your DWR-M920 router to check its status.",
-                12f,
-                muted
-            ).apply {
-                setPadding(0, dp(9), 0, 0)
-            }
-        )
-
-        root.addView(statusCard)
-
-        // NETWORK INFORMATION
-        val networkCard = card()
-        networkCard.addView(heading("Network Information"))
-
-        addLine(networkCard, "Router Model", "D-Link DWR-M920")
-        addLine(networkCard, "Connection Type", "Not detected")
-        addLine(networkCard, "Network Operator", "Not detected")
-        addLine(networkCard, "IP Address", "Not detected")
-        addLine(networkCard, "LTE Band", "Not detected")
-        addLine(networkCard, "Frequency / EARFCN", "Not detected")
-
-        root.addView(networkCard)
-
-        // SIGNAL INFORMATION
-        val signalCard = card()
-        signalCard.addView(heading("Signal Information"))
-
-        addLine(signalCard, "Signal Strength", "Not available")
-        addLine(signalCard, "RSSI", "-- dBm")
-        addLine(signalCard, "RSRP", "-- dBm")
-        addLine(signalCard, "RSRQ", "-- dB")
-        addLine(signalCard, "SINR", "-- dB")
-        addLine(signalCard, "RF-Margin", "-- dB")
-        addLine(signalCard, "Tx Power", "-- dBm")
-
-        signalCard.addView(
-            text(
-                "Signal readings will appear after router API integration.",
-                11f,
-                muted
-            ).apply {
-                setPadding(0, dp(10), 0, 0)
-            }
-        )
-
-        root.addView(signalCard)
-
-        // DATA SPEED
-        val speedCard = card()
-        speedCard.addView(heading("Network Speed"))
-
-        addLine(speedCard, "Download", "-- Mbps")
-        addLine(speedCard, "Upload", "-- Mbps")
-        addLine(speedCard, "MCS", "--")
-
-        root.addView(speedCard)
-
-        // BAND LOCK
-        val bandCard = card()
-        bandCard.addView(heading("LTE Band Selection"))
-
-        bandCard.addView(
-            text(
-                "Select the LTE bands supported by your router.",
-                12f,
-                muted
-            )
-        )
-
-        val autoCheck = CheckBox(this).apply {
-            text = "Auto Band"
-            setTextColor(white)
-            isChecked = true
-        }
-
-        bandCard.addView(autoCheck)
-
-        bandChecks = mutableMapOf()
-
-        val bands = listOf(1, 3, 5, 7, 8, 20, 28, 38, 40)
-
-        for (band in bands) {
-            val check = CheckBox(this).apply {
-                text = "LTE Band $band  (B$band)"
-                setTextColor(white)
-                isChecked = false
-                isEnabled = false
-            }
-
-            bandChecks[band] = check
-            bandCard.addView(check)
-
-            check.setOnCheckedChangeListener { _, checked ->
-                if (checked) autoCheck.isChecked = false
-            }
-        }
-
-        autoCheck.setOnCheckedChangeListener { _, checked ->
-            if (checked) {
-                bandChecks.values.forEach {
-                    it.isChecked = false
-                }
-            }
-        }
-
-        val applyButton = makeButton("Apply Band Selection") {
-            Toast.makeText(
-                this,
-                "Band Lock API has not been verified. No router setting was changed.",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-
-        bandCard.addView(applyButton)
-
-        val resetButton = makeButton("Reset to Auto") {
-            autoCheck.isChecked = true
-            Toast.makeText(
-                this,
-                "Selection reset locally. Router setting was not changed.",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-
-        bandCard.addView(resetButton)
-
-        bandCard.addView(
-            text(
-                "Band Lock is not active yet. Router firmware/API verification is required before applying changes.",
-                11f,
-                muted
-            ).apply {
-                setPadding(0, dp(8), 0, 0)
-            }
-        )
-
-        root.addView(bandCard)
-
-        // ROUTER SETTINGS
-        val settingsCard = card()
-        settingsCard.addView(heading("Router Settings"))
-
-        settingsCard.addView(
-            makeButton("Open Router Admin Page") {
-                openRouter()
-            }
-        )
-
-        settingsCard.addView(
-            makeButton("Refresh Dashboard") {
-                showDashboard()
-                Toast.makeText(
-                    this,
-                    "Dashboard refreshed",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        )
-
-        root.addView(settingsCard)
-
-        root.addView(
-            text(
-                "D-Link M920 Manager  •  Version 1.0",
-                11f,
-                muted
-            ).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(8), 0, dp(12))
-            }
-        )
-
+        refreshButton = button("Refresh Now") { refreshData() }
+        root.addView(refreshButton)
+        root.addView(button("Router Admin Page") { openAdminPage() })
+        root.addView(button("Change Router Login") { showLoginDialog() })
+        root.addView(label("Auto refresh: every 15 seconds • Read-only monitoring", 11f, muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(8))
+        })
         setContentView(scroll)
     }
 
-    private fun addSpace(height: Int) {
-        root.addView(
-            View(this),
-            LinearLayout.LayoutParams(1, dp(height))
-        )
+    private fun showLoginDialog() {
+        val username = EditText(this).apply {
+            hint = "Router username"
+            setSingleLine(true)
+            setText(if (lastUsername.isBlank()) "admin" else lastUsername)
+        }
+        val password = EditText(this).apply {
+            hint = "Router password"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(username)
+            addView(password)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Connect to DWR-M920")
+            .setMessage("ဖုန်းကို Router Wi-Fi ချိတ်ထားပြီး Router အကောင့်ဖြင့် Login ဝင်ပါ။ Password ကို App က သိမ်းမထားပါ။")
+            .setView(box)
+            .setCancelable(false)
+            .setPositiveButton("Connect") { _, _ ->
+                val u = username.text.toString().trim()
+                val p = password.text.toString()
+                if (u.isBlank() || p.isBlank()) {
+                    Toast.makeText(this, "Username/Password ဖြည့်ပါ", Toast.LENGTH_LONG).show()
+                    showLoginDialog()
+                } else {
+                    lastUsername = u
+                    connectRouter(u, p)
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                statusText.text = "●  Not connected"
+            }
+            .show()
     }
 
-    private fun openRouter() {
-        val web = WebView(this)
-
-        web.settings.javaScriptEnabled = true
-        web.settings.domStorageEnabled = true
-        web.webViewClient = WebViewClient()
-
-        setContentView(web)
-        web.loadUrl(routerUrl)
+    private fun connectRouter(username: String, password: String) {
+        setBusy(true, "Signing in to router…")
+        executor.execute {
+            try {
+                val client = M920Api()
+                client.login(username, password)
+                val snapshot = client.readSnapshot()
+                api = client
+                connected = true
+                runOnUiThread {
+                    setBusy(false, "Connected • DWR-M920")
+                    applySnapshot(snapshot)
+                    Toast.makeText(this, "Router ချိတ်ဆက်မှု အောင်မြင်ပါပြီ", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                connected = false
+                runOnUiThread {
+                    setBusy(false, "Connection failed")
+                    detailText.text = e.message ?: "Router ဆက်သွယ်မှု မအောင်မြင်ပါ"
+                    Toast.makeText(this, "မချိတ်ဆက်နိုင်ပါ။ Router Wi-Fi နှင့် Login ကို စစ်ပါ။", Toast.LENGTH_LONG).show()
+                    showLoginDialog()
+                }
+            }
+        }
     }
 
-    @Deprecated("Deprecated in Android")
-    override fun onBackPressed() {
-        showDashboard()
+    private fun refreshData() {
+        val client = api ?: run {
+            showLoginDialog()
+            return
+        }
+        setBusy(true, "Reading live router data…")
+        executor.execute {
+            try {
+                val snapshot = client.readSnapshot()
+                runOnUiThread {
+                    setBusy(false, "Connected • Updated just now")
+                    applySnapshot(snapshot)
+                }
+            } catch (e: Exception) {
+                connected = false
+                runOnUiThread {
+                    setBusy(false, "Session expired / router unavailable")
+                    detailText.text = e.message ?: "Refresh failed"
+                    Toast.makeText(this, "Router Session ပြန်ဝင်ရန် လိုအပ်နိုင်ပါတယ်", Toast.LENGTH_LONG).show()
+                    showLoginDialog()
+                }
+            }
+        }
+    }
+
+    private fun setBusy(busy: Boolean, message: String) {
+        statusText.text = if (busy) "●  Connecting…" else if (connected) "●  Connected" else "●  Not connected"
+        statusText.setTextColor(if (connected && !busy) green else muted)
+        detailText.text = message
+        refreshButton.isEnabled = !busy
+    }
+
+    private fun applySnapshot(s: RouterSnapshot) {
+        fun put(key: String, value: String) { values[key]?.text = value }
+        put("network", s.network)
+        put("operator", s.operator)
+        put("band", s.band)
+        put("earfcn", s.earfcn)
+        put("cell", s.cellId)
+        put("pci", s.pci)
+        put("rsrp", s.rsrp)
+        put("rsrq", s.rsrq)
+        put("rssi", s.rssi)
+        put("sinr", s.sinr)
+        put("csq", s.csq)
+        put("ip", s.ip)
+        put("uptime", s.uptime)
+        put("clients", s.clients)
+    }
+
+    private fun openAdminPage() {
+        try {
+            startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("http://192.168.0.1")))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Browser ဖွင့်မရပါ", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(autoRefresh)
+        executor.shutdownNow()
+        super.onDestroy()
     }
 }
