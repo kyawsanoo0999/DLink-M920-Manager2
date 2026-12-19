@@ -1,5 +1,43 @@
 
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DLink M920 Manager</string>
+    <string name="app_title">D-Link M920 Manager</string>
+
+    <string name="connection_status">Connection Status</string>
+    <string name="connected">Connected</string>
+    <string name="disconnected">Disconnected</string>
+    <string name="network_information">Network Information</string>
+    <string name="network_type">Network Type</string>
+    <string name="operator">Operator</string>
+    <string name="signal_strength">Signal Strength</string>
+    <string name="signal_value">Signal Value</string>
+    <string name="ip_address">IP Address</string>
+    <string name="connection_time">Connection Time</string>
+
+    <string name="connection_settings">Connection Settings</string>
+    <string name="router_ip">Router IP Address</string>
+    <string name="username">Username</string>
+    <string name="password">Password</string>
+    <string name="connect">Connect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="refresh">Refresh</string>
+
+    <string name="lte_band_lock">LTE Band Lock</string>
+    <string name="auto_band">Auto Band</string>
+    <string name="select_band">Select LTE Band</string>
+    <string name="apply_band">Apply Band</string>
+    <string name="reset_auto">Reset to Auto</string>
+
+    <string name="band_1">Band 1</string>
+    <string name="band_3">Band 3</string>
+    <string name="band_5">Band 5</string>
+    <string name="band_8">Band 8</string>
+
+    <string name="settings">Settings</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="error">Error</string>
+    <string name="success">Success</string>
 </resources>
+
+
