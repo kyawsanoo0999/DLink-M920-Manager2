@@ -7,6 +7,7 @@ import java.net.CookieManager
 import java.net.CookiePolicy
 import java.net.HttpURLConnection
 import java.net.URL
+import android.net.Network
 import java.net.URLEncoder
 
 data class RouterSnapshot(
@@ -27,13 +28,13 @@ data class RouterSnapshot(
     val clients: String = "--"
 )
 
-class M920Api(private val baseUrl: String = "http://192.168.0.1") {
+class M920Api(private val network: Network, private val baseUrl: String = "http://192.168.0.1") {
     private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ALL).also {
         java.net.CookieHandler.setDefault(it)
     }
 
     private fun request(path: String, method: String = "GET", form: Map<String, String>? = null): String {
-        val conn = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+        val conn = (network.openConnection(URL(baseUrl + path)) as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 8000
             readTimeout = 10000
