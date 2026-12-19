@@ -107,10 +107,13 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
         val rssi = qengParts.getOrNull(15) ?: "--"
         val sinr = qengParts.getOrNull(16) ?: "--"
 
-        val signal = JSONObject(runSignalJson())
-        val lte = signal.optJSONObject("lte")
-        val clients = JSONObject(runClients()).optString("clients", "")
-            .replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+        // Optional UI endpoints must not cancel a valid modem/AT-command connection.
+        val signal = runCatching { JSONObject(runSignalJson()) }.getOrNull()
+        val lte = signal?.optJSONObject("lte")
+        val clients = runCatching {
+            JSONObject(runClients()).optString("clients", "")
+                .replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+        }.getOrDefault("")
 
         return RouterSnapshot(
             connected = true,
