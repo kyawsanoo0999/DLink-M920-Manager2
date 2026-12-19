@@ -1,0 +1,138 @@
+package com.dlink.m920manager
+
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.CookieManager
+import java.net.CookiePolicy
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+data class RouterSnapshot(
+    val connected: Boolean,
+    val network: String = "--",
+    val operator: String = "--",
+    val band: String = "--",
+    val earfcn: String = "--",
+    val cellId: String = "--",
+    val pci: String = "--",
+    val rssi: String = "--",
+    val rsrp: String = "--",
+    val rsrq: String = "--",
+    val sinr: String = "--",
+    val csq: String = "--",
+    val ip: String = "--",
+    val uptime: String = "--",
+    val clients: String = "--"
+)
+
+class M920Api(private val baseUrl: String = "http://192.168.0.1") {
+    private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ALL).also {
+        java.net.CookieHandler.setDefault(it)
+    }
+
+    private fun request(path: String, method: String = "GET", form: Map<String, String>? = null): String {
+        val conn = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 8000
+            readTimeout = 10000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+            setRequestProperty("Referer", "$baseUrl/at_command.htm")
+            if (form != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                val body = form.entries.joinToString("&") {
+                    URLEncoder.encode(it.key, "UTF-8") + "=" + URLEncoder.encode(it.value, "UTF-8")
+                }
+                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        val code = conn.responseCode
+        val stream = if (code >= 400) conn.errorStream else conn.inputStream
+        val body = stream?.bufferedReader()?.use(BufferedReader::readText) ?: ""
+        conn.disconnect()
+        return body
+    }
+
+    fun login(username: String, password: String) {
+        request("/boafrm/formLoginSetup", "POST", mapOf(
+            "username" to username,
+            "password" to password
+        ))
+        val page = request("/main.html")
+        if (page.contains("parent.location='/login.htm'") || page.length < 300) {
+            throw IllegalStateException("Login မအောင်မြင်ပါ။ Username/Password စစ်ပါ။")
+        }
+    }
+
+    private fun runAt(command: String): String {
+        request("/boafrm/formAtCommandRun", "POST", mapOf(
+            "atcommand" to command,
+            "textarea" to "",
+            "save" to "RUN",
+            "submit-url" to "/at_command.htm"
+        ))
+        val page = request("/at_command.htm")
+        if (page.contains("parent.location='/login.htm'") || page.length < 300) {
+            throw IllegalStateException("Router Session ကုန်သွားပါပြီ။ ပြန်ချိတ်ဆက်ပါ။")
+        }
+        val raw = Regex("<textarea[^>]*>(.*?)</textarea>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(page)?.groupValues?.get(1)?.trim().orEmpty()
+        return decodeHtml(raw)
+    }
+
+    private fun decodeHtml(value: String): String = value
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&#39;", "'")
+
+    fun readSnapshot(): RouterSnapshot {
+        val qnw = runAt("AT+QNWINFO")
+        val qeng = runAt("AT+QENG=\"servingcell\"")
+        val csqText = runAt("AT+CSQ")
+        val qnwLine = qnw.lineSequence().firstOrNull { it.contains("+QNWINFO:") }.orEmpty()
+        val qnwParts = qnwLine.substringAfter("+QNWINFO:", "").split(",").map { it.trim().trim('"') }
+        val qengLine = qeng.lineSequence().firstOrNull { it.contains("+QENG:") }.orEmpty()
+        val qengParts = qengLine.substringAfter("+QENG:", "").split(",").map { it.trim().trim('"') }
+        val csq = Regex("\\+CSQ:\\s*(\\d+)").find(csqText)?.groupValues?.get(1) ?: "--"
+
+        val metricStart = qengParts.indexOfLast { it.toIntOrNull() != null && it.toIntOrNull()!! < 0 }
+        val rsrp = if (metricStart >= 0) qengParts.getOrNull(metricStart) ?: "--" else "--"
+        val rsrq = if (metricStart >= 0) qengParts.getOrNull(metricStart + 1) ?: "--" else "--"
+        val rssi = if (metricStart >= 0) qengParts.getOrNull(metricStart + 2) ?: "--" else "--"
+        val sinr = if (metricStart >= 0) qengParts.getOrNull(metricStart + 3) ?: "--" else "--"
+
+        val signal = JSONObject(runSignalJson())
+        val lte = signal.optJSONObject("lte")
+        val clients = JSONObject(runClients()).optString("clients", "")
+            .replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+
+        return RouterSnapshot(
+            connected = true,
+            network = qnwParts.getOrNull(0) ?: "LTE",
+            operator = qnwParts.getOrNull(1) ?: "--",
+            band = qnwParts.getOrNull(2) ?: "--",
+            earfcn = qnwParts.getOrNull(3) ?: qengParts.getOrNull(8) ?: "--",
+            cellId = qengParts.getOrNull(6) ?: "--",
+            pci = qengParts.getOrNull(7) ?: "--",
+            rssi = if (rssi == "--") "--" else "$rssi dBm",
+            rsrp = if (rsrp == "--") "--" else "$rsrp dBm",
+            rsrq = if (rsrq == "--") "--" else "$rsrq dB",
+            sinr = if (sinr == "--") "--" else "$sinr dB",
+            csq = csq,
+            ip = lte?.optString("ip", "--") ?: "--",
+            uptime = lte?.optString("upTime", "--") ?: "--",
+            clients = clients.ifBlank { "--" }
+        )
+    }
+
+    private fun runSignalJson(): String =
+        request("/getsignal.cgi?cur_time=" + System.currentTimeMillis())
+
+    private fun runClients(): String =
+        request("/getsignal.cgi?action=getClient&cur_time=" + System.currentTimeMillis())
+}
