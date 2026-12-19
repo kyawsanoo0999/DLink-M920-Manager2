@@ -5,6 +5,9 @@ import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -184,11 +187,20 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun findRouterWifiNetwork(): Network {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val wifi = cm.allNetworks.firstOrNull { network ->
+            cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+        return wifi ?: throw IllegalStateException("DWR-M920 ရဲ့ Wi-Fi ကို အရင်ချိတ်ပါ။")
+    }
+
     private fun connectRouter(username: String, password: String) {
         setBusy(true, "Signing in to router…")
         executor.execute {
             try {
-                val client = M920Api()
+                val wifiNetwork = findRouterWifiNetwork()
+                val client = M920Api(wifiNetwork)
                 client.login(username, password)
                 val snapshot = client.readSnapshot()
                 api = client
