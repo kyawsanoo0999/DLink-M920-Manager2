@@ -34,6 +34,7 @@ class MainActivity : Activity() {
     private val credentialStore by lazy { CredentialStore(this) }
     private var lastUsername = ""
     private var connected = false
+    @Volatile private var connecting = false
     private lateinit var root: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var detailText: TextView
@@ -42,7 +43,10 @@ class MainActivity : Activity() {
 
     private val autoRefresh = object : Runnable {
         override fun run() {
-            if (connected) refreshData()
+            if (connected) refreshData() else {
+                val saved = credentialStore.load()
+                if (saved != null && !connecting) connectRouter(saved.first, saved.second)
+            }
             handler.postDelayed(this, 15000)
         }
     }
@@ -147,6 +151,7 @@ class MainActivity : Activity() {
         refreshButton = button("Refresh Now") { refreshData() }
         root.addView(refreshButton)
         root.addView(button("Router Admin Page") { openAdminPage() })
+        root.addView(button("Open Wi-Fi Settings") { startActivity(android.content.Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)) })
         root.addView(button("Change Router Login") { showLoginDialog() })
         root.addView(button("Forget Saved Login") {
             credentialStore.clear()
@@ -179,7 +184,7 @@ class MainActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Connect to DWR-M920")
-            .setMessage("ဖုန်းကို Router Wi-Fi ချိတ်ထားပြီး Router အကောင့်ဖြင့် Login ဝင်ပါ။ Password ကို App က သိမ်းမထားပါ။")
+            .setMessage("ဖုန်းကို DWR-M920 Wi-Fi ချိတ်ထားပြီး Router အကောင့်ဖြင့် Login ဝင်ပါ။ Login အောင်မြင်ပါက Password ကို စာဝှက်သိမ်းထားပြီး Forget Saved Login နှိပ်မှသာ ဖျက်ပါမည်။")
             .setView(box)
             .setCancelable(false)
             .setPositiveButton("Connect") { _, _ ->
@@ -201,43 +206,57 @@ class MainActivity : Activity() {
 
     private fun findRouterWifiNetwork(): Network {
         val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
-        val wifi = cm.allNetworks.firstOrNull { network ->
-            cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val candidates = cm.allNetworks.filter { n ->
+            cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         }
-        return wifi ?: throw IllegalStateException("DWR-M920 ရဲ့ Wi-Fi ကို အရင်ချိတ်ပါ။")
+        for (n in candidates) {
+            try {
+                val conn = n.openConnection(java.net.URL("http://192.168.0.1/")) as java.net.HttpURLConnection
+                conn.connectTimeout = 2500
+                conn.readTimeout = 2500
+                val code = conn.responseCode
+                val body = (if (code >= 400) conn.errorStream else conn.inputStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+                if (code in 200..399 && body.length > 80) return n
+            } catch (_: Exception) { }
+        }
+        throw IllegalStateException("192.168.0.1 ကို မရောက်နိုင်ပါ။ ဖုန်းကို DWR-M920 Wi-Fi ချိတ်ပြီး ပြန်စမ်းပါ။")
     }
 
     private fun connectRouter(username: String, password: String) {
-        setBusy(true, "Signing in to router…")
+        if (connecting) return
+        connecting = true
+        runOnUiThread { setBusy(true, "DWR-M920 Wi-Fi ကိုရှာပြီး ချိတ်ဆက်နေပါသည်…") }
         executor.execute {
             try {
-                val wifiNetwork = findRouterWifiNetwork()
-                val client = M920Api(wifiNetwork)
+                val client = M920Api(findRouterWifiNetwork())
                 client.login(username, password)
-                val snapshot = client.readSnapshot()
                 credentialStore.save(username, password)
                 api = client
                 connected = true
+                val snapshot = runCatching { client.readSnapshot() }.getOrNull()
                 runOnUiThread {
-                    setBusy(false, "Connected • DWR-M920")
-                    applySnapshot(snapshot)
-                    Toast.makeText(this, "Router ချိတ်ဆက်မှု အောင်မြင်ပါပြီ", Toast.LENGTH_SHORT).show()
+                    setBusy(false, if (snapshot != null) "Connected • DWR-M920" else "Login OK • Data read failed; retrying")
+                    if (snapshot != null) applySnapshot(snapshot)
+                    Toast.makeText(this, "DWR-M920 Login အောင်မြင်ပါပြီ", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 connected = false
+                api = null
                 runOnUiThread {
                     setBusy(false, "Connection failed")
                     detailText.text = e.message ?: "Router ဆက်သွယ်မှု မအောင်မြင်ပါ"
-                    Toast.makeText(this, "မချိတ်ဆက်နိုင်ပါ။ Router Wi-Fi နှင့် Login ကို စစ်ပါ။", Toast.LENGTH_LONG).show()
-                    showLoginDialog()
+                    Toast.makeText(this, "DWR-M920 Wi-Fi ချိတ်ထားမှုနှင့် Router Login ကို စစ်ပါ။", Toast.LENGTH_LONG).show()
+                    if (credentialStore.load() == null) showLoginDialog()
                 }
-            }
+            } finally { connecting = false }
         }
     }
 
     private fun refreshData() {
         val client = api ?: run {
-            showLoginDialog()
+            val saved = credentialStore.load()
+            if (saved != null) connectRouter(saved.first, saved.second) else showLoginDialog()
             return
         }
         setBusy(true, "Reading live router data…")
