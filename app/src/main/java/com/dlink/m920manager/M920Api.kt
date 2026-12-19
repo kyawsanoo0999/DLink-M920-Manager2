@@ -100,11 +100,11 @@ class M920Api(private val baseUrl: String = "http://192.168.0.1") {
         val qengParts = qengLine.substringAfter("+QENG:", "").split(",").map { it.trim().trim('"') }
         val csq = Regex("\\+CSQ:\\s*(\\d+)").find(csqText)?.groupValues?.get(1) ?: "--"
 
-        val metricStart = qengParts.indexOfLast { it.toIntOrNull() != null && it.toIntOrNull()!! < 0 }
-        val rsrp = if (metricStart >= 0) qengParts.getOrNull(metricStart) ?: "--" else "--"
-        val rsrq = if (metricStart >= 0) qengParts.getOrNull(metricStart + 1) ?: "--" else "--"
-        val rssi = if (metricStart >= 0) qengParts.getOrNull(metricStart + 2) ?: "--" else "--"
-        val sinr = if (metricStart >= 0) qengParts.getOrNull(metricStart + 3) ?: "--" else "--"
+        // Verified EC200T LTE servingcell layout: indexes 13..16 are RSRP, RSRQ, RSSI, SINR.
+        val rsrp = qengParts.getOrNull(13) ?: "--"
+        val rsrq = qengParts.getOrNull(14) ?: "--"
+        val rssi = qengParts.getOrNull(15) ?: "--"
+        val sinr = qengParts.getOrNull(16) ?: "--"
 
         val signal = JSONObject(runSignalJson())
         val lte = signal.optJSONObject("lte")
