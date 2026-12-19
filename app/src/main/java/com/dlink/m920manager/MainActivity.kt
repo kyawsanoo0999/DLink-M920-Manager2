@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private var api: M920Api? = null
+    private val credentialStore by lazy { CredentialStore(this) }
     private var lastUsername = ""
     private var connected = false
     private lateinit var root: LinearLayout
@@ -85,7 +86,13 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildDashboard()
-        showLoginDialog()
+        val saved = credentialStore.load()
+        if (saved != null) {
+            lastUsername = saved.first
+            connectRouter(saved.first, saved.second)
+        } else {
+            showLoginDialog()
+        }
         handler.postDelayed(autoRefresh, 15000)
     }
 
@@ -141,6 +148,11 @@ class MainActivity : Activity() {
         root.addView(refreshButton)
         root.addView(button("Router Admin Page") { openAdminPage() })
         root.addView(button("Change Router Login") { showLoginDialog() })
+        root.addView(button("Forget Saved Login") {
+            credentialStore.clear()
+            Toast.makeText(this, "သိမ်းထားသော Login အချက်အလက် ဖျက်ပြီးပါပြီ", Toast.LENGTH_SHORT).show()
+            showLoginDialog()
+        })
         root.addView(label("Auto refresh: every 15 seconds • Read-only monitoring", 11f, muted).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(8))
@@ -203,6 +215,7 @@ class MainActivity : Activity() {
                 val client = M920Api(wifiNetwork)
                 client.login(username, password)
                 val snapshot = client.readSnapshot()
+                credentialStore.save(username, password)
                 api = client
                 connected = true
                 runOnUiThread {
@@ -240,8 +253,9 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     setBusy(false, "Session expired / router unavailable")
                     detailText.text = e.message ?: "Refresh failed"
-                    Toast.makeText(this, "Router Session ပြန်ဝင်ရန် လိုအပ်နိုင်ပါတယ်", Toast.LENGTH_LONG).show()
-                    showLoginDialog()
+                    Toast.makeText(this, "Router ပြတ်တောက်နေပါသည်။ ပြန်ချိတ်ဆက်နေပါသည်။", Toast.LENGTH_LONG).show()
+                    val saved = credentialStore.load()
+                    if (saved != null) connectRouter(saved.first, saved.second) else showLoginDialog()
                 }
             }
         }
