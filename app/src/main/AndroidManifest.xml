@@ -7,12 +7,12 @@
 
     <application
         android:allowBackup="false"
-        android:label="DLink M920 Manager"
+        android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.dlink.m920manager.MainActivity"
             android:exported="true">
 
             <intent-filter>
@@ -21,5 +21,7 @@
             </intent-filter>
 
         </activity>
+
     </application>
+
 </manifest>
