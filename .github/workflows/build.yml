@@ -31,16 +31,9 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Show Project Files
-        run: |
-          echo "===== CURRENT BRANCH ====="
-          git branch --show-current
-          echo "===== CURRENT COMMIT ====="
-          git log -1 --oneline
-
       - name: Debug Manifest Content
         run: |
-          echo "===== MANIFEST WITH LINE NUMBERS ====="
+          echo "===== MANIFEST CONTENT ====="
           nl -ba app/src/main/AndroidManifest.xml
           echo "===== MANIFEST RAW BYTES ====="
           od -An -tx1c app/src/main/AndroidManifest.xml | head -20
