@@ -29,18 +29,22 @@ data class RouterSnapshot(
 )
 
 class M920Api(private val network: Network, private val baseUrl: String = "http://192.168.0.1") {
-    private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ALL).also {
-        java.net.CookieHandler.setDefault(it)
-    }
+    // Keep this router's session isolated from Android's process-wide CookieHandler.
+    private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ALL)
 
     private fun request(path: String, method: String = "GET", form: Map<String, String>? = null): String {
-        val conn = (network.openConnection(URL(baseUrl + path)) as HttpURLConnection).apply {
+        val url = URL(baseUrl + path)
+        val conn = (network.openConnection(url) as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 8000
             readTimeout = 10000
             instanceFollowRedirects = false
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
             setRequestProperty("Referer", "$baseUrl/at_command.htm")
+            // Explicitly attach the session cookie for Network-bound connections.
+            cookies.get(url.toURI(), requestProperties).forEach { (name, values) ->
+                values.forEach { value -> addRequestProperty(name, value) }
+            }
             if (form != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
@@ -51,6 +55,8 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
             }
         }
         val code = conn.responseCode
+        // Save Set-Cookie headers before reading the response body.
+        cookies.put(url.toURI(), conn.headerFields)
         val stream = if (code >= 400) conn.errorStream else conn.inputStream
         val body = stream?.bufferedReader()?.use(BufferedReader::readText) ?: ""
         conn.disconnect()
