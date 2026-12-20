@@ -25,7 +25,8 @@ data class RouterSnapshot(
     val csq: String = "--",
     val ip: String = "--",
     val uptime: String = "--",
-    val clients: String = "--"
+    val clients: String = "--",
+    val diagnostic: String = ""
 )
 
 class M920Api(private val network: Network, private val baseUrl: String = "http://192.168.0.1") {
