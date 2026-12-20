@@ -286,9 +286,19 @@ class MainActivity : Activity() {
         setBusy(true, "Reading modem through WebView…")
         client.readSnapshot { result ->
             runOnUiThread {
-                setBusy(false, if (result.isSuccess) "Connected • Updated just now" else "WebView AT read failed")
-                if (result.isSuccess) applySnapshot(result.getOrThrow())
-                else detailText.text = result.exceptionOrNull()?.message ?: "AT read failed"
+                if (result.isSuccess) {
+                    connected = true
+                    val snapshot = result.getOrThrow()
+                    applySnapshot(snapshot)
+                    setBusy(false, if (snapshot.network == "--" && snapshot.csq == "--") "AT response received • Parse check" else "Connected • Updated just now")
+                    if (snapshot.network == "--" && snapshot.csq == "--") {
+                        detailText.text = "AT response diagnostic: " + snapshot.diagnostic
+                    }
+                } else {
+                    connected = false
+                    setBusy(false, "WebView AT read failed")
+                    detailText.text = result.exceptionOrNull()?.message ?: "AT read failed"
+                }
             }
         }
     }
