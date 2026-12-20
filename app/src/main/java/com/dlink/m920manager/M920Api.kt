@@ -77,8 +77,7 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
         ))
         val page = request("/at_command.htm")
         if (page.contains("parent.location='/login.htm'") ||
-            page.contains("parent.location = '/login.htm'") ||
-            page.contains("action=\"/boafrm/formLoginSetup\"")) {
+            page.contains("parent.location = '/login.htm'")) {
             throw IllegalStateException("Router Session ကုန်သွားပါပြီ။ ပြန် Login ဝင်ပါ။")
         }
         val regex = Regex("<textarea\\b[^>]*>([\\s\\S]*?)</textarea>", RegexOption.IGNORE_CASE)
