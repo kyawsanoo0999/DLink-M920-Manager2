@@ -4,6 +4,8 @@ import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -22,12 +24,24 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
                 if (!initialPageLoaded) {
                     initialPageLoaded = true
                     onReady(Result.success(Unit))
+                    return
+                }
+                val pending = pendingAtCallback ?: return
+                pendingAtCallback = null
+                view.evaluateJavascript(
+                    "(function(){var e=document.querySelector('textarea');return e?(e.value||e.textContent||''):('NO_TEXTAREA title='+document.title+' url='+location.href)})()"
+                ) { value ->
+                    val decoded = runCatching {
+                        if (value != null && value.startsWith("\\\"")) JSONArray("[$value]").getString(0) else value.orEmpty()
+                    }.getOrDefault(value.orEmpty())
+                    pending(decoded)
                 }
             }
         }
         loadUrl("http://192.168.0.1/")
     }
     private var initialPageLoaded = false
+    private var pendingAtCallback: ((String) -> Unit)? = null
 
     fun view(): WebView = web
 
@@ -57,48 +71,34 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
     }
 
     fun readSnapshot(callback: (Result<RouterSnapshot>) -> Unit) {
-        val js = """
-          (async function() {
-            async function at(command) {
-              const body = new URLSearchParams({
-                atcommand:command, textarea:'', save:'RUN', 'submit-url':'/at_command.htm'
-              });
-              const post = await fetch('/boafrm/formAtCommandRun', {
-                method:'POST', credentials:'include',
-                headers:{'Content-Type':'application/x-www-form-urlencoded'},
-                body:body.toString()
-              });
-              const postHtml = await post.text();
-              const get = await fetch('/at_command.htm', {credentials:'include'});
-              const html = await get.text();
-              const doc = new DOMParser().parseFromString(html, 'text/html');
-              const result = doc.querySelector('textarea')?.value || doc.querySelector('textarea')?.textContent || '';
-              if (!result.trim()) {
-                const postDoc = new DOMParser().parseFromString(postHtml, 'text/html');
-                const postResult = postDoc.querySelector('textarea')?.value || postDoc.querySelector('textarea')?.textContent || '';
-                if (postResult.trim()) return postResult;
-                throw new Error('AT result မတွေ့ပါ: '+command+'; POST='+post.status+'/'+postHtml.length+' GET='+get.status+'/'+html.length+' URL='+get.url+' TITLE='+doc.title);
-              }
-              return result;
-            }
-            try {
-              const qnw = await at('AT+QNWINFO');
-              const qeng = await at('AT+QENG=servingcell');
-              const csqText = await at('AT+CSQ');
-              return JSON.stringify({qnw:qnw,qeng:qeng,csq:csqText,debug:'AT commands returned; lengths='+qnw.length+'/'+qeng.length+'/'+csqText.length});
-            } catch(e) { return JSON.stringify({error:String(e)}); }
-          })();
-        """.trimIndent()
-        evaluate(js) { raw ->
-            val obj = parse(raw)
-            if (obj.has("error")) {
-                callback(Result.failure(IllegalStateException(obj.optString("error"))))
-            } else {
-                callback(runCatching { parseSnapshot(obj) })
+        runAt("AT+QNWINFO") { qnwResult ->
+            if (qnwResult.isFailure) { callback(Result.failure(qnwResult.exceptionOrNull()!!)); return@runAt }
+            runAt("AT+QENG=servingcell") { qengResult ->
+                if (qengResult.isFailure) { callback(Result.failure(qengResult.exceptionOrNull()!!)); return@runAt }
+                runAt("AT+CSQ") { csqResult ->
+                    if (csqResult.isFailure) { callback(Result.failure(csqResult.exceptionOrNull()!!)); return@runAt }
+                    callback(runCatching {
+                        parseSnapshot(JSONObject().put("qnw", qnwResult.getOrThrow()).put("qeng", qengResult.getOrThrow()).put("csq", csqResult.getOrThrow()))
+                    })
+                }
             }
         }
     }
 
+    // Submit the router form using native WebView navigation and its cookie store.
+    private fun runAt(command: String, callback: (Result<String>) -> Unit) {
+        val enc: (String) -> String = { value -> URLEncoder.encode(value, StandardCharsets.UTF_8.name()) }
+        val body = "atcommand=${enc(command)}&textarea=&save=RUN&submit-url=${enc("/at_command.htm")}"
+        web.post {
+            if (pendingAtCallback != null) { callback(Result.failure(IllegalStateException("AT command တစ်ခု လုပ်ဆောင်နေဆဲပါ"))); return@post }
+            pendingAtCallback = { output ->
+                if (output.startsWith("NO_TEXTAREA")) callback(Result.failure(IllegalStateException(output)))
+                else if (output.isBlank()) callback(Result.failure(IllegalStateException("AT command ရလဒ် အလွတ်ပြန်လာသည်")))
+                else callback(Result.success(output))
+            }
+            web.postUrl("http://192.168.0.1/boafrm/formAtCommandRun", body.toByteArray(StandardCharsets.UTF_8))
+        }
+    }
     private fun parseSnapshot(o: JSONObject): RouterSnapshot {
         val qnw = o.optString("qnw")
         val qeng = o.optString("qeng")
