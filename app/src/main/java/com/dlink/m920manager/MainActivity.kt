@@ -234,11 +234,16 @@ class MainActivity : Activity() {
                 credentialStore.save(username, password)
                 api = client
                 connected = true
-                val snapshot = runCatching { client.readSnapshot() }.getOrNull()
+                val snapshotResult = runCatching { client.readSnapshot() }
+                val snapshot = snapshotResult.getOrNull()
                 runOnUiThread {
-                    setBusy(false, if (snapshot != null) "Connected • DWR-M920" else "Login OK • Data read failed; retrying")
-                    if (snapshot != null) applySnapshot(snapshot)
-                    Toast.makeText(this, "DWR-M920 Login အောင်မြင်ပါပြီ", Toast.LENGTH_SHORT).show()
+                    setBusy(false, if (snapshot != null) "Connected • DWR-M920" else "Login OK • Data read failed")
+                    if (snapshot != null) {
+                        applySnapshot(snapshot)
+                    } else {
+                        detailText.text = "Data read error: " + (snapshotResult.exceptionOrNull()?.message ?: "Unknown error")
+                    }
+                    Toast.makeText(this, if (snapshot != null) "DWR-M920 Login အောင်မြင်ပါပြီ" else "Data ဖတ်မရပါ။ အောက်က Error ကို Screenshot ပို့ပါ။", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 connected = false
