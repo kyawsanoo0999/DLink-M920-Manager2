@@ -112,11 +112,29 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
         val qengParts = qengLine.substringAfter("+QENG:", "").split(",").map { it.trim().trim('"') }
         val csq = Regex("\\+CSQ:\\s*(\\d+)").find(csqText)?.groupValues?.get(1) ?: "--"
 
-        // Verified EC200T LTE servingcell layout: indexes 13..16 are RSRP, RSRQ, RSSI, SINR.
-        val rsrp = qengParts.getOrNull(13) ?: "--"
-        val rsrq = qengParts.getOrNull(14) ?: "--"
-        val rssi = qengParts.getOrNull(15) ?: "--"
-        val sinr = qengParts.getOrNull(16) ?: "--"
+        val rat = qnwParts.getOrNull(0) ?: qengParts.getOrNull(2) ?: "--"
+        val isWcdma = rat.contains("WCDMA", true) || rat.contains("HSDPA", true) || rat.contains("UMTS", true)
+
+        // EC200T QENG layouts differ by RAT. LTE has RSRP/RSRQ/RSSI/SINR;
+        // WCDMA has PSC/RSCP/ECIO and does not expose LTE metrics.
+        val rsrp: String
+        val rsrq: String
+        val rssi: String
+        val sinr: String
+        val pciOrPsc: String
+        if (isWcdma) {
+            pciOrPsc = qengParts.getOrNull(9) ?: "--"
+            rsrp = qengParts.getOrNull(10)?.takeIf { it.matches(Regex("-?\\d+")) } ?: "--" // RSCP
+            rsrq = qengParts.getOrNull(11)?.takeIf { it.matches(Regex("-?\\d+")) } ?: "--" // Ec/Io
+            rssi = "--"
+            sinr = "--"
+        } else {
+            pciOrPsc = qengParts.getOrNull(7) ?: "--"
+            rsrp = qengParts.getOrNull(13) ?: "--"
+            rsrq = qengParts.getOrNull(14) ?: "--"
+            rssi = qengParts.getOrNull(15) ?: "--"
+            sinr = qengParts.getOrNull(16) ?: "--"
+        }
 
         // Optional UI endpoints must not cancel a valid modem/AT-command connection.
         val signal = runCatching { JSONObject(runSignalJson()) }.getOrNull()
@@ -131,15 +149,15 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
             network = qnwParts.getOrNull(0) ?: "LTE",
             operator = qnwParts.getOrNull(1) ?: "--",
             band = qnwParts.getOrNull(2) ?: "--",
-            earfcn = qnwParts.getOrNull(3) ?: qengParts.getOrNull(8) ?: "--",
+            earfcn = qnwParts.getOrNull(3) ?: qengParts.getOrNull(if (isWcdma) 7 else 8) ?: "--",
             cellId = qengParts.getOrNull(6) ?: "--",
-            pci = qengParts.getOrNull(7) ?: "--",
+            pci = pciOrPsc,
             rssi = if (rssi == "--") "--" else "$rssi dBm",
             rsrp = if (rsrp == "--") "--" else "$rsrp dBm",
             rsrq = if (rsrq == "--") "--" else "$rsrq dB",
             sinr = if (sinr == "--") "--" else "$sinr dB",
             csq = csq,
-            ip = lte?.optString("ip", "--") ?: "--",
+            ip = "192.168.0.1",
             uptime = lte?.optString("upTime", "--") ?: "--",
             clients = clients.ifBlank { "--" }
         )
