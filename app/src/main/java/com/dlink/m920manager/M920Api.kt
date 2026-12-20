@@ -25,20 +25,16 @@ data class RouterSnapshot(
     val csq: String = "--",
     val ip: String = "--",
     val uptime: String = "--",
-    val clients: String = "--",
-    val diagnostic: String = ""
+    val clients: String = "--"
 )
 
 class M920Api(private val network: Network, private val baseUrl: String = "http://192.168.0.1") {
-    // Match the known-working Build #22 session handling: HttpURLConnection
-    // uses the process CookieHandler for every request on the selected Wi-Fi Network.
     private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ALL).also {
         java.net.CookieHandler.setDefault(it)
     }
 
     private fun request(path: String, method: String = "GET", form: Map<String, String>? = null): String {
-        val url = URL(baseUrl + path)
-        val conn = (network.openConnection(url) as HttpURLConnection).apply {
+        val conn = (network.openConnection(URL(baseUrl + path)) as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 8000
             readTimeout = 10000
@@ -81,7 +77,8 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
         ))
         val page = request("/at_command.htm")
         if (page.contains("parent.location='/login.htm'") ||
-            page.contains("parent.location = '/login.htm'")) {
+            page.contains("parent.location = '/login.htm'") ||
+            page.contains("action=\"/boafrm/formLoginSetup\"")) {
             throw IllegalStateException("Router Session ကုန်သွားပါပြီ။ ပြန် Login ဝင်ပါ။")
         }
         val regex = Regex("<textarea\\b[^>]*>([\\s\\S]*?)</textarea>", RegexOption.IGNORE_CASE)
@@ -107,7 +104,7 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
 
     fun readSnapshot(): RouterSnapshot {
         val qnw = runAt("AT+QNWINFO")
-        val qeng = runAt("AT+QENG=\"servingcell\"")
+        val qeng = runAt("AT+QENG=servingcell")
         val csqText = runAt("AT+CSQ")
         val qnwLine = qnw.lineSequence().firstOrNull { it.contains("+QNWINFO:") }.orEmpty()
         val qnwParts = qnwLine.substringAfter("+QNWINFO:", "").split(",").map { it.trim().trim('"') }
@@ -115,11 +112,8 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
         val qengParts = qengLine.substringAfter("+QENG:", "").split(",").map { it.trim().trim('"') }
         val csq = Regex("\\+CSQ:\\s*(\\d+)").find(csqText)?.groupValues?.get(1) ?: "--"
 
-        val rat = qnwParts.getOrNull(0) ?: qengParts.getOrNull(2) ?: "--"
+        val rat = qnwParts.getOrNull(0).orEmpty()
         val isWcdma = rat.contains("WCDMA", true) || rat.contains("HSDPA", true) || rat.contains("UMTS", true)
-
-        // Parse the modem's raw serving-cell line as well as the comma-split fields.
-        // WCDMA sample: "servingcell","NOCONN","WCDMA",414,01,2717,1A010A7,10637,215,107,-101,-5,...
         val wcdmaMatch = Regex(
             """\+QENG:\s*"servingcell","[^"]*","WCDMA",\s*\d+,\s*\d+,\s*[^,]+,\s*([^,]+),\s*(\d+),\s*\d+,\s*(\d+),\s*(-?\d+),\s*(-?\d+)""",
             RegexOption.IGNORE_CASE
@@ -128,8 +122,8 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
         val rsrq: String
         val rssi: String
         val sinr: String
-        val pciOrPsc: String
         val cellIdValue: String
+        val pciOrPsc: String
         val channelValue: String
         if (isWcdma) {
             cellIdValue = wcdmaMatch?.groupValues?.getOrNull(1)?.trim() ?: qengParts.getOrNull(6) ?: "--"
@@ -159,10 +153,10 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
 
         return RouterSnapshot(
             connected = true,
-            network = qnwParts.getOrNull(0) ?: "LTE",
+            network = qnwParts.getOrNull(0)?.ifBlank { "--" } ?: "--",
             operator = qnwParts.getOrNull(1) ?: "--",
-            band = qnwParts.getOrNull(2) ?: "--",
-            earfcn = qnwParts.getOrNull(3) ?: channelValue,
+            band = qnwParts.getOrNull(2)?.ifBlank { "--" } ?: "--",
+            earfcn = qnwParts.getOrNull(3)?.ifBlank { channelValue } ?: channelValue,
             cellId = cellIdValue,
             pci = pciOrPsc,
             rssi = if (rssi == "--") "--" else "$rssi dBm",
@@ -170,7 +164,7 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
             rsrq = if (rsrq == "--") "--" else "$rsrq dB",
             sinr = if (sinr == "--") "--" else "$sinr dB",
             csq = csq,
-            ip = "192.168.0.1",
+            ip = lte?.optString("ip", "--") ?: "--",
             uptime = lte?.optString("upTime", "--") ?: "--",
             clients = clients.ifBlank { "--" }
         )
