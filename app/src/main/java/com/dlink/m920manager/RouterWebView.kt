@@ -144,7 +144,8 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
             rsrq=if (quality=="--") "--" else "$quality dB",
             rssi=if (rssi=="--") "--" else "$rssi dBm",
             sinr=if (sinr=="--") "--" else "$sinr dB",
-            csq=csq, ip="192.168.0.1"
+            csq=csq, ip="192.168.0.1",
+            diagnostic="QNW=[${qnw.take(180)}] QENG=[${qeng.take(240)}] CSQ=[${csqText.take(100)}]"
         )
     }
 
