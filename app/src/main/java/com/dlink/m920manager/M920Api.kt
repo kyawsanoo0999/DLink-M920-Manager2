@@ -69,19 +69,30 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
     }
 
     private fun runAt(command: String): String {
-        request("/boafrm/formAtCommandRun", "POST", mapOf(
+        val postBody = request("/boafrm/formAtCommandRun", "POST", mapOf(
             "atcommand" to command,
             "textarea" to "",
             "save" to "RUN",
             "submit-url" to "/at_command.htm"
         ))
         val page = request("/at_command.htm")
-        if (page.contains("parent.location='/login.htm'") || page.length < 300) {
-            throw IllegalStateException("Router Session ကုန်သွားပါပြီ။ ပြန်ချိတ်ဆက်ပါ။")
+        if (page.contains("parent.location='/login.htm'") ||
+            page.contains("parent.location = '/login.htm'") ||
+            page.contains("action=\"/boafrm/formLoginSetup\"")) {
+            throw IllegalStateException("Router Session ကုန်သွားပါပြီ။ ပြန် Login ဝင်ပါ။")
         }
-        val raw = Regex("<textarea[^>]*>(.*?)</textarea>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            .find(page)?.groupValues?.get(1)?.trim().orEmpty()
-        return decodeHtml(raw)
+        val regex = Regex("<textarea\\b[^>]*>([\\s\\S]*?)</textarea>", RegexOption.IGNORE_CASE)
+        val raw = regex.find(page)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (raw.isNotBlank()) return decodeHtml(raw)
+
+        // Some DWR-M920 firmware revisions return the command result in the POST body.
+        val postRaw = regex.find(postBody)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (postRaw.isNotBlank()) return decodeHtml(postRaw)
+
+        throw IllegalStateException(
+            "AT $command: result textarea မတွေ့ပါ (GET=${page.length} chars, POST=${postBody.length} chars). " +
+            "Router AT Command page response ကို စစ်ဆေးရန်လိုပါသည်။"
+        )
     }
 
     private fun decodeHtml(value: String): String = value
