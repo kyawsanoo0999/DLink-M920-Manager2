@@ -12,7 +12,7 @@ import org.json.JSONObject
  * The router firmware remains untouched; only read-only AT commands are sent.
  */
 class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Unit) {
-    private val web = WebView(context.applicationContext).apply {
+    private val web = WebView(context).apply {
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.loadsImagesAutomatically = false
