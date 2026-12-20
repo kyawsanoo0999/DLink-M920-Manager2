@@ -26,14 +26,23 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
                     onReady(Result.success(Unit))
                     return
                 }
+                val loginPending = pendingLoginCallback
+                if (loginPending != null) {
+                    view.evaluateJavascript(
+                        "(function(){return JSON.stringify({url:location.href,title:document.title,body:(document.body?document.body.innerText:'').slice(0,500)})})()"
+                    ) { value ->
+                        pendingLoginCallback = null
+                        val decoded = runCatching { JSONArray("[$value]").getString(0) }.getOrDefault(value.orEmpty())
+                        loginPending(decoded)
+                    }
+                    return
+                }
                 val pending = pendingAtCallback ?: return
-                pendingAtCallback = null
                 view.evaluateJavascript(
                     "(function(){var e=document.querySelector('textarea');return e?(e.value||e.textContent||''):('NO_TEXTAREA title='+document.title+' url='+location.href)})()"
                 ) { value ->
-                    val decoded = runCatching {
-                        if (value != null && value.startsWith("\\\"")) JSONArray("[$value]").getString(0) else value.orEmpty()
-                    }.getOrDefault(value.orEmpty())
+                    val decoded = runCatching { JSONArray("[$value]").getString(0) }.getOrDefault(value.orEmpty())
+                    pendingAtCallback = null
                     pending(decoded)
                 }
             }
@@ -42,31 +51,24 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
     }
     private var initialPageLoaded = false
     private var pendingAtCallback: ((String) -> Unit)? = null
+    private var pendingLoginCallback: ((String) -> Unit)? = null
 
     fun view(): WebView = web
 
     fun login(username: String, password: String, callback: (Result<Unit>) -> Unit) {
-        val u = JSONObject.quote(username)
-        val p = JSONObject.quote(password)
-        val js = """
-            (async function() {
-              try {
-                const body = new URLSearchParams({username:$u,password:$p});
-                const r = await fetch('/boafrm/formLoginSetup', {
-                  method:'POST', credentials:'include',
-                  headers:{'Content-Type':'application/x-www-form-urlencoded'},
-                  body:body.toString()
-                });
-                const t = await (await fetch('/main.html', {credentials:'include'})).text();
-                const ok = !t.includes("parent.location='/login.htm'") && t.length > 300;
-                return JSON.stringify({ok:ok, status:r.status, length:t.length});
-              } catch(e) { return JSON.stringify({error:String(e)}); }
-            })();
-        """.trimIndent()
-        evaluate(js) { raw ->
-            val obj = parse(raw)
-            if (obj.optBoolean("ok")) callback(Result.success(Unit))
-            else callback(Result.failure(IllegalStateException(obj.optString("error", "Router WebView Login မအောင်မြင်ပါ"))))
+        val enc: (String) -> String = { value -> URLEncoder.encode(value, StandardCharsets.UTF_8.name()) }
+        val body = "username=${enc(username)}&password=${enc(password)}"
+        web.post {
+            pendingLoginCallback = { raw ->
+                val obj = runCatching { JSONObject(raw) }.getOrNull()
+                val url = obj?.optString("url").orEmpty()
+                val title = obj?.optString("title").orEmpty()
+                val text = obj?.optString("body").orEmpty()
+                val ok = !url.endsWith("/login.htm") && !text.contains("login", true) && text.isNotBlank()
+                if (ok) callback(Result.success(Unit))
+                else callback(Result.failure(IllegalStateException("Router Login မအောင်မြင်ပါ။ URL=$url Title=$title Body=${text.take(180)}")))
+            }
+            web.postUrl("http://192.168.0.1/boafrm/formLoginSetup", body.toByteArray(StandardCharsets.UTF_8))
         }
     }
 
