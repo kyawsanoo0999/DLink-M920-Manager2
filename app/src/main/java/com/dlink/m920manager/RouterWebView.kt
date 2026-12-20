@@ -63,22 +63,29 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
               const body = new URLSearchParams({
                 atcommand:command, textarea:'', save:'RUN', 'submit-url':'/at_command.htm'
               });
-              await fetch('/boafrm/formAtCommandRun', {
+              const post = await fetch('/boafrm/formAtCommandRun', {
                 method:'POST', credentials:'include',
                 headers:{'Content-Type':'application/x-www-form-urlencoded'},
                 body:body.toString()
               });
-              const html = await (await fetch('/at_command.htm', {credentials:'include'})).text();
+              const postHtml = await post.text();
+              const get = await fetch('/at_command.htm', {credentials:'include'});
+              const html = await get.text();
               const doc = new DOMParser().parseFromString(html, 'text/html');
               const result = doc.querySelector('textarea')?.value || doc.querySelector('textarea')?.textContent || '';
-              if (!result.trim()) throw new Error('AT result textarea မတွေ့ပါ: '+command+'; page='+html.length);
+              if (!result.trim()) {
+                const postDoc = new DOMParser().parseFromString(postHtml, 'text/html');
+                const postResult = postDoc.querySelector('textarea')?.value || postDoc.querySelector('textarea')?.textContent || '';
+                if (postResult.trim()) return postResult;
+                throw new Error('AT result မတွေ့ပါ: '+command+'; POST='+post.status+'/'+postHtml.length+' GET='+get.status+'/'+html.length+' URL='+get.url+' TITLE='+doc.title);
+              }
               return result;
             }
             try {
               const qnw = await at('AT+QNWINFO');
               const qeng = await at('AT+QENG=servingcell');
               const csqText = await at('AT+CSQ');
-              return JSON.stringify({qnw:qnw,qeng:qeng,csq:csqText});
+              return JSON.stringify({qnw:qnw,qeng:qeng,csq:csqText,debug:'AT commands returned; lengths='+qnw.length+'/'+qeng.length+'/'+csqText.length});
             } catch(e) { return JSON.stringify({error:String(e)}); }
           })();
         """.trimIndent()
@@ -100,7 +107,7 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
         val qnwParts = qnwLine.substringAfter("+QNWINFO:", "").split(",").map { it.trim().trim('"') }
         val qengLine = qeng.lineSequence().firstOrNull { it.contains("+QENG:") }.orEmpty()
         val parts = qengLine.substringAfter("+QENG:", "").split(",").map { it.trim().trim('"') }
-        val rat = qnwParts.getOrNull(0).orEmpty()
+        val rat = qnwParts.getOrNull(0).orEmpty().ifBlank { qeng.substringAfter("\\\"WCDMA\\\",", "").substringBefore(",") }
         val wcdma = rat.contains("WCDMA", true) || rat.contains("HSDPA", true) || rat.contains("UMTS", true)
         val csq = Regex("\\+CSQ:\\s*(\\d+)").find(csqText)?.groupValues?.get(1) ?: "--"
         val cell: String
@@ -128,10 +135,10 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
         }
         return RouterSnapshot(
             connected=true,
-            network=qnwParts.getOrNull(0) ?: "--",
-            operator=qnwParts.getOrNull(1) ?: "--",
-            band=qnwParts.getOrNull(2) ?: "--",
-            earfcn=qnwParts.getOrNull(3) ?: channel,
+            network=qnwParts.getOrNull(0)?.ifBlank { "--" } ?: "--",
+            operator=qnwParts.getOrNull(1)?.ifBlank { "--" } ?: "--",
+            band=qnwParts.getOrNull(2)?.ifBlank { "--" } ?: "--",
+            earfcn=qnwParts.getOrNull(3)?.ifBlank { channel } ?: channel,
             cellId=cell, pci=psc,
             rsrp=if (power=="--") "--" else "$power dBm",
             rsrq=if (quality=="--") "--" else "$quality dB",
