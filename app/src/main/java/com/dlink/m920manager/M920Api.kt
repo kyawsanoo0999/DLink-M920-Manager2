@@ -114,20 +114,30 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
         val rat = qnwParts.getOrNull(0) ?: qengParts.getOrNull(2) ?: "--"
         val isWcdma = rat.contains("WCDMA", true) || rat.contains("HSDPA", true) || rat.contains("UMTS", true)
 
-        // EC200T QENG layouts differ by RAT. LTE has RSRP/RSRQ/RSSI/SINR;
-        // WCDMA has PSC/RSCP/ECIO and does not expose LTE metrics.
+        // Parse the modem's raw serving-cell line as well as the comma-split fields.
+        // WCDMA sample: "servingcell","NOCONN","WCDMA",414,01,2717,1A010A7,10637,215,107,-101,-5,...
+        val wcdmaMatch = Regex(
+            """\+QENG:\s*"servingcell","[^"]*","WCDMA",\s*\d+,\s*\d+,\s*[^,]+,\s*([^,]+),\s*(\d+),\s*\d+,\s*(\d+),\s*(-?\d+),\s*(-?\d+)""",
+            RegexOption.IGNORE_CASE
+        ).find(qeng)
         val rsrp: String
         val rsrq: String
         val rssi: String
         val sinr: String
         val pciOrPsc: String
+        val cellIdValue: String
+        val channelValue: String
         if (isWcdma) {
-            pciOrPsc = qengParts.getOrNull(9) ?: "--"
-            rsrp = qengParts.getOrNull(10)?.takeIf { it.matches(Regex("-?\\d+")) } ?: "--" // RSCP
-            rsrq = qengParts.getOrNull(11)?.takeIf { it.matches(Regex("-?\\d+")) } ?: "--" // Ec/Io
+            cellIdValue = wcdmaMatch?.groupValues?.getOrNull(1)?.trim() ?: qengParts.getOrNull(6) ?: "--"
+            channelValue = wcdmaMatch?.groupValues?.getOrNull(2)?.trim() ?: qengParts.getOrNull(7) ?: "--"
+            pciOrPsc = wcdmaMatch?.groupValues?.getOrNull(3)?.trim() ?: qengParts.getOrNull(9) ?: "--"
+            rsrp = wcdmaMatch?.groupValues?.getOrNull(4)?.trim() ?: qengParts.getOrNull(10) ?: "--"
+            rsrq = wcdmaMatch?.groupValues?.getOrNull(5)?.trim() ?: qengParts.getOrNull(11) ?: "--"
             rssi = "--"
             sinr = "--"
         } else {
+            cellIdValue = qengParts.getOrNull(6) ?: "--"
+            channelValue = qengParts.getOrNull(8) ?: "--"
             pciOrPsc = qengParts.getOrNull(7) ?: "--"
             rsrp = qengParts.getOrNull(13) ?: "--"
             rsrq = qengParts.getOrNull(14) ?: "--"
@@ -148,8 +158,8 @@ class M920Api(private val network: Network, private val baseUrl: String = "http:
             network = qnwParts.getOrNull(0) ?: "LTE",
             operator = qnwParts.getOrNull(1) ?: "--",
             band = qnwParts.getOrNull(2) ?: "--",
-            earfcn = qnwParts.getOrNull(3) ?: qengParts.getOrNull(if (isWcdma) 7 else 8) ?: "--",
-            cellId = qengParts.getOrNull(6) ?: "--",
+            earfcn = qnwParts.getOrNull(3) ?: channelValue,
+            cellId = cellIdValue,
             pci = pciOrPsc,
             rssi = if (rssi == "--") "--" else "$rssi dBm",
             rsrp = if (rsrp == "--") "--" else "$rsrp dBm",
