@@ -236,7 +236,7 @@ class MainActivity : Activity() {
                 detailText.text = ready.exceptionOrNull()?.message ?: "WebView load failed"
                 return@RouterWebView
             }
-            clientLogin(client = api ?: return@RouterWebView, username = username, password = password)
+            api?.let { clientLogin(it, username, password) } ?: run { connecting = false }
         }
         api = client
         if (!routerWebViewAdded) {
