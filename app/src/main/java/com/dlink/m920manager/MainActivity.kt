@@ -8,8 +8,6 @@ import android.os.Bundle
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -19,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -29,7 +28,6 @@ class MainActivity : Activity() {
     private val white = Color.WHITE
     private val muted = Color.rgb(160, 177, 198)
     private val executor = Executors.newSingleThreadExecutor()
-    private val handler = Handler(Looper.getMainLooper())
     private var api: RouterWebView? = null
     private var routerWebViewAdded = false
     private val credentialStore by lazy { CredentialStore(this) }
@@ -40,17 +38,8 @@ class MainActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var detailText: TextView
     private lateinit var refreshButton: Button
+    private lateinit var swipeRefresh: SwipeRefreshLayout
     private val values = linkedMapOf<String, TextView>()
-
-    private val autoRefresh = object : Runnable {
-        override fun run() {
-            if (connected) refreshData() else {
-                val saved = credentialStore.load()
-                if (saved != null && !connecting) connectRouter(saved.first, saved.second)
-            }
-            handler.postDelayed(this, 15000)
-        }
-    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -98,7 +87,6 @@ class MainActivity : Activity() {
         } else {
             showLoginDialog()
         }
-        handler.postDelayed(autoRefresh, 15000)
     }
 
     private fun buildDashboard() {
@@ -159,11 +147,16 @@ class MainActivity : Activity() {
             Toast.makeText(this, "သိမ်းထားသော Login အချက်အလက် ဖျက်ပြီးပါပြီ", Toast.LENGTH_SHORT).show()
             showLoginDialog()
         })
-        root.addView(label("Auto refresh: every 15 seconds • Read-only monitoring", 11f, muted).apply {
+        root.addView(label("အပေါ်မှ အောက်သို့ ဆွဲချပြီး Refresh လုပ်ပါ • Read-only monitoring", 11f, muted).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(8))
         })
-        setContentView(scroll)
+        swipeRefresh = SwipeRefreshLayout(this).apply {
+            setColorSchemeColors(blue)
+            setOnRefreshListener { refreshData() }
+        }
+        swipeRefresh.addView(scroll, ViewGroup.LayoutParams(-1, -1))
+        setContentView(swipeRefresh)
     }
 
     private fun showLoginDialog() {
@@ -274,6 +267,7 @@ class MainActivity : Activity() {
         val client = api ?: run {
             val saved = credentialStore.load()
             if (saved != null) connectRouter(saved.first, saved.second) else showLoginDialog()
+            swipeRefresh.isRefreshing = false
             return
         }
         setBusy(true, "Reading AT data with the existing Web Session…")
@@ -287,6 +281,7 @@ class MainActivity : Activity() {
                 setBusy(false, "Router Session / AT response error")
                 detailText.text = result.exceptionOrNull()?.message ?: "Refresh failed"
             }
+            swipeRefresh.isRefreshing = false
         }
     }
 
@@ -324,7 +319,6 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(autoRefresh)
         executor.shutdownNow()
         api?.destroy()
         super.onDestroy()
