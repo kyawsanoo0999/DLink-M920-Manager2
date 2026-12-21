@@ -1,115 +1,160 @@
 package com.dlink.m920manager
 
 import android.content.Context
-import android.webkit.CookieManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.webkit.WebView
-import android.webkit.WebViewClient
+import java.net.CookieManager
+import java.net.CookiePolicy
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
 import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
-import org.json.JSONArray
-import org.json.JSONObject
+import java.util.concurrent.Executors
 
 /**
- * Uses the router's own WebView cookie store and same-origin fetch requests.
- * The router firmware remains untouched; only read-only AT commands are sent.
+ * DWR-M920 native HTTP session client.
+ * Huawei API/token handling is deliberately not used: this firmware uses
+ * the web UI form endpoints and its own webuicookie session.
  */
-class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Unit) {
-    private val web = WebView(context).apply {
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        settings.loadsImagesAutomatically = false
-        CookieManager.getInstance().setAcceptCookie(true)
-        webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView, url: String) {
-                if (!initialPageLoaded) {
-                    initialPageLoaded = true
-                    onReady(Result.success(Unit))
-                    return
-                }
-                val loginPending = pendingLoginCallback
-                if (loginPending != null) {
-                    view.evaluateJavascript(
-                        "(function(){return JSON.stringify({url:location.href,title:document.title,body:(document.body?document.body.innerText:'').slice(0,500)})})()"
-                    ) { value ->
-                        pendingLoginCallback = null
-                        val decoded = runCatching { JSONArray("[$value]").getString(0) }.getOrDefault(value.orEmpty())
-                        loginPending(decoded)
+class RouterWebView(
+    context: Context,
+    private val onReady: (Result<Unit>) -> Unit
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor()
+    private val router = "http://192.168.0.1"
+    private val cookieJar = CookieManager(null, CookiePolicy.ACCEPT_ALL)
+    @Volatile private var loggedIn = false
+    @Volatile private var destroyed = false
+
+    // Kept for compatibility with MainActivity; no hidden WebView is used.
+    private val placeholder = WebView(context).apply { visibility = WebView.INVISIBLE }
+    fun view(): WebView = placeholder
+
+    init {
+        main.post { onReady(Result.success(Unit)) }
+    }
+
+    private fun encodeForm(fields: Map<String, String>): ByteArray =
+        fields.entries.joinToString("&") {
+            URLEncoder.encode(it.key, "UTF-8") + "=" + URLEncoder.encode(it.value, "UTF-8")
+        }.toByteArray(Charsets.UTF_8)
+
+    private fun request(path: String, method: String = "GET", fields: Map<String, String>? = null): String {
+        val uri = URI(router + path)
+        val conn = URL(uri.toString()).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 8000
+            conn.readTimeout = 12000
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+            conn.setRequestProperty("Referer", "$router/main.html")
+            cookieJar.get(uri, conn.requestProperties).forEach { (name, values) ->
+                values.forEach { conn.addRequestProperty(name, it) }
+            }
+            if (fields != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                conn.outputStream.use { it.write(encodeForm(fields)) }
+            }
+            val code = conn.responseCode
+            cookieJar.put(uri, conn.headerFields.filterKeys { it != null })
+            val stream = if (code >= 400) conn.errorStream else conn.inputStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location").orEmpty()
+                if (location.isNotBlank()) {
+                    val next = URI(router).resolve(location)
+                    if (next.host == "192.168.0.1" && next.path.isNotBlank()) {
+                        return request(next.path + (next.rawQuery?.let { "?$it" } ?: ""))
                     }
-                    return
-                }
-                val pending = pendingAtCallback ?: return
-                view.evaluateJavascript(
-                    "(function(){var e=document.querySelector('textarea');return e?(e.value||e.textContent||''):('NO_TEXTAREA title='+document.title+' url='+location.href)})()"
-                ) { value ->
-                    val decoded = runCatching { JSONArray("[$value]").getString(0) }.getOrDefault(value.orEmpty())
-                    pendingAtCallback = null
-                    pending(decoded)
                 }
             }
+            return body
+        } finally {
+            conn.disconnect()
         }
-        loadUrl("http://192.168.0.1/")
     }
-    private var initialPageLoaded = false
-    private var pendingAtCallback: ((String) -> Unit)? = null
-    private var pendingLoginCallback: ((String) -> Unit)? = null
 
-    fun view(): WebView = web
+    private fun isLoginPage(html: String): Boolean {
+        val lower = html.lowercase()
+        return lower.contains("login.htm") && (
+            lower.contains("password") || lower.contains("username") ||
+            lower.contains("txt_password") || lower.contains("formlogin")
+        )
+    }
 
     fun login(username: String, password: String, callback: (Result<Unit>) -> Unit) {
-        val enc: (String) -> String = { value -> URLEncoder.encode(value, StandardCharsets.UTF_8.name()) }
-        val body = "username=${enc(username)}&password=${enc(password)}"
-        web.post {
-            pendingLoginCallback = { raw ->
-                val obj = runCatching { JSONObject(raw) }.getOrNull()
-                val url = obj?.optString("url").orEmpty()
-                val title = obj?.optString("title").orEmpty()
-                val text = obj?.optString("body").orEmpty()
-                val ok = !url.endsWith("/login.htm") && !text.contains("login", true) && text.isNotBlank()
-                if (ok) callback(Result.success(Unit))
-                else callback(Result.failure(IllegalStateException("Router Login မအောင်မြင်ပါ။ URL=$url Title=$title Body=${text.take(180)}")))
+        worker.execute {
+            val result = runCatching {
+                cookieJar.cookieStore.removeAll()
+                request("/boafrm/formLoginSetup", "POST", mapOf(
+                    "username" to username,
+                    "password" to password
+                ))
+                val page = request("/main.html")
+                if (page.length < 100 || isLoginPage(page) || cookieJar.cookieStore.cookies.isEmpty()) {
+                    throw IllegalStateException("M920 Login မအောင်မြင်ပါ။ Username/Password သို့မဟုတ် webuicookie session ကို စစ်ဆေးပါ။")
+                }
+                loggedIn = true
             }
-            web.postUrl("http://192.168.0.1/boafrm/formLoginSetup", body.toByteArray(StandardCharsets.UTF_8))
+            main.post { if (!destroyed) callback(result) }
         }
     }
 
     fun readSnapshot(callback: (Result<RouterSnapshot>) -> Unit) {
-        runAt("AT+QNWINFO") { qnwResult ->
-            if (qnwResult.isFailure) { callback(Result.failure(qnwResult.exceptionOrNull()!!)); return@runAt }
-            runAt("AT+QENG=servingcell") { qengResult ->
-                if (qengResult.isFailure) { callback(Result.failure(qengResult.exceptionOrNull()!!)); return@runAt }
-                runAt("AT+CSQ") { csqResult ->
-                    if (csqResult.isFailure) { callback(Result.failure(csqResult.exceptionOrNull()!!)); return@runAt }
-                    callback(runCatching {
-                        parseSnapshot(JSONObject().put("qnw", qnwResult.getOrThrow()).put("qeng", qengResult.getOrThrow()).put("csq", csqResult.getOrThrow()))
-                    })
-                }
+        worker.execute {
+            val result = runCatching {
+                if (!loggedIn) throw IllegalStateException("Router Login မဝင်ရသေးပါ။")
+                val qnw = runAt("AT+QNWINFO")
+                val qeng = runAt("AT+QENG=servingcell")
+                val csq = runAt("AT+CSQ")
+                parseSnapshot(qnw, qeng, csq)
             }
+            if (result.isFailure) {
+                val message = result.exceptionOrNull()?.message.orEmpty()
+                if (message.contains("Session", true) || message.contains("login", true)) loggedIn = false
+            }
+            main.post { if (!destroyed) callback(result) }
         }
     }
 
-    // Submit the router form using native WebView navigation and its cookie store.
-    private fun runAt(command: String, callback: (Result<String>) -> Unit) {
-        val enc: (String) -> String = { value -> URLEncoder.encode(value, StandardCharsets.UTF_8.name()) }
-        val body = "atcommand=${enc(command)}&textarea=&save=RUN&submit-url=${enc("/at_command.htm")}"
-        web.post {
-            if (pendingAtCallback != null) { callback(Result.failure(IllegalStateException("AT command တစ်ခု လုပ်ဆောင်နေဆဲပါ"))); return@post }
-            pendingAtCallback = { output ->
-                if (output.startsWith("NO_TEXTAREA")) callback(Result.failure(IllegalStateException(output)))
-                else if (output.isBlank()) callback(Result.failure(IllegalStateException("AT command ရလဒ် အလွတ်ပြန်လာသည်")))
-                else callback(Result.success(output))
-            }
-            web.postUrl("http://192.168.0.1/boafrm/formAtCommandRun", body.toByteArray(StandardCharsets.UTF_8))
+    private fun runAt(command: String): String {
+        val post = request("/boafrm/formAtCommandRun", "POST", mapOf(
+            "atcommand" to command,
+            "textarea" to "",
+            "save" to "RUN",
+            "submit-url" to "/at_command.htm"
+        ))
+        val page = request("/at_command.htm")
+        if (isLoginPage(page) || page.length < 100) {
+            loggedIn = false
+            throw IllegalStateException("Router Session ကုန်သွားပါပြီ။ ပြန် Login ဝင်ပါ။")
         }
+        val regex = Regex("<textarea\\b[^>]*>([\\s\\S]*?)</textarea>", RegexOption.IGNORE_CASE)
+        val raw = regex.find(page)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            .ifBlank { regex.find(post)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
+        if (raw.isBlank()) {
+            throw IllegalStateException("AT $command ရလဒ် textarea မတွေ့ပါ။ /at_command.htm response ကို စစ်ဆေးရန်လိုပါသည်။")
+        }
+        return raw.replace("&quot;", "\"").replace("&amp;", "&")
+            .replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'")
     }
-    private fun parseSnapshot(o: JSONObject): RouterSnapshot {
-        val qnw = o.optString("qnw")
-        val qeng = o.optString("qeng")
-        val csqText = o.optString("csq")
+
+    private fun parseSnapshot(qnw: String, qeng: String, csqText: String): RouterSnapshot {
         val qnwLine = qnw.lineSequence().firstOrNull { it.contains("+QNWINFO:") }.orEmpty()
         val qnwParts = qnwLine.substringAfter("+QNWINFO:", "").split(",").map { it.trim().trim('"') }
         val qengLine = qeng.lineSequence().firstOrNull { it.contains("+QENG:") }.orEmpty()
         val parts = qengLine.substringAfter("+QENG:", "").split(",").map { it.trim().trim('"') }
-        val rat = qnwParts.getOrNull(0).orEmpty().ifBlank { qeng.substringAfter("\\\"WCDMA\\\",", "").substringBefore(",") }
+        if (qnwLine.isBlank() || qengLine.isBlank()) {
+            throw IllegalStateException("Modem AT response မပြည့်စုံပါ။ QNWINFO/QENG ကို စစ်ဆေးပါ။")
+        }
+        val rat = qnwParts.getOrNull(0).orEmpty()
         val wcdma = rat.contains("WCDMA", true) || rat.contains("HSDPA", true) || rat.contains("UMTS", true)
         val csq = Regex("\\+CSQ:\\s*(\\d+)").find(csqText)?.groupValues?.get(1) ?: "--"
         val cell: String
@@ -136,32 +181,25 @@ class RouterWebView(context: Context, private val onReady: (Result<Unit>) -> Uni
             sinr = parts.getOrNull(16) ?: "--"
         }
         return RouterSnapshot(
-            connected=true,
-            network=qnwParts.getOrNull(0)?.ifBlank { "--" } ?: "--",
-            operator=qnwParts.getOrNull(1)?.ifBlank { "--" } ?: "--",
-            band=qnwParts.getOrNull(2)?.ifBlank { "--" } ?: "--",
-            earfcn=qnwParts.getOrNull(3)?.ifBlank { channel } ?: channel,
-            cellId=cell, pci=psc,
-            rsrp=if (power=="--") "--" else "$power dBm",
-            rsrq=if (quality=="--") "--" else "$quality dB",
-            rssi=if (rssi=="--") "--" else "$rssi dBm",
-            sinr=if (sinr=="--") "--" else "$sinr dB",
-            csq=csq, ip="192.168.0.1",
+            connected = true,
+            network = rat.ifBlank { "--" },
+            operator = qnwParts.getOrNull(1) ?: "--",
+            band = qnwParts.getOrNull(2) ?: "--",
+            earfcn = qnwParts.getOrNull(3)?.ifBlank { channel } ?: channel,
+            cellId = cell,
+            pci = psc,
+            rssi = if (rssi == "--") "--" else "$rssi dBm",
+            rsrp = if (power == "--") "--" else "$power dBm",
+            rsrq = if (quality == "--") "--" else "$quality dB",
+            sinr = if (sinr == "--") "--" else "$sinr dB",
+            csq = csq,
+            ip = "192.168.0.1"
         )
     }
 
-    private fun evaluate(script: String, callback: (String) -> Unit) {
-        web.post {
-            web.evaluateJavascript(script) { value -> callback(value ?: "null") }
-        }
+    fun destroy() {
+        destroyed = true
+        worker.shutdownNow()
+        main.post { placeholder.destroy() }
     }
-
-    private fun parse(raw: String): JSONObject = runCatching {
-        val decoded = if (raw.startsWith("\"") && raw.endsWith("\"")) {
-            JSONArray("[$raw]").getString(0)
-        } else raw
-        JSONObject(decoded)
-    }.getOrElse { JSONObject().put("error", "WebView response parse error: $raw") }
-
-    fun destroy() { web.destroy() }
 }
