@@ -30,7 +30,8 @@ class MainActivity : Activity() {
     private val muted = Color.rgb(160, 177, 198)
     private val executor = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
-    private var api: M920Api? = null
+    private var api: RouterWebView? = null
+    private var routerWebViewAdded = false
     private val credentialStore by lazy { CredentialStore(this) }
     private var lastUsername = ""
     private var connected = false
@@ -226,35 +227,46 @@ class MainActivity : Activity() {
     private fun connectRouter(username: String, password: String) {
         if (connecting) return
         connecting = true
-        runOnUiThread { setBusy(true, "DWR-M920 Wi-Fi ကိုရှာပြီး ချိတ်ဆက်နေပါသည်…") }
-        executor.execute {
-            try {
-                val client = M920Api(findRouterWifiNetwork())
-                client.login(username, password)
-                credentialStore.save(username, password)
-                api = client
-                connected = true
-                val snapshotResult = runCatching { client.readSnapshot() }
-                val snapshot = snapshotResult.getOrNull()
-                runOnUiThread {
-                    setBusy(false, if (snapshot != null) "Connected • DWR-M920" else "Login OK • Data read failed")
-                    if (snapshot != null) {
-                        applySnapshot(snapshot)
-                    } else {
-                        detailText.text = "Data read error: " + (snapshotResult.exceptionOrNull()?.message ?: "Unknown error")
-                    }
-                    Toast.makeText(this, if (snapshot != null) "DWR-M920 Login အောင်မြင်ပါပြီ" else "Data ဖတ်မရပါ။ အောက်က Error ကို Screenshot ပို့ပါ။", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
+        setBusy(true, "Router မူရင်း Web Session ဖြင့် Login ဝင်နေပါသည်…")
+        val client = RouterWebView(this) { ready ->
+            if (ready.isFailure) {
+                connecting = false
                 connected = false
-                api = null
-                runOnUiThread {
-                    setBusy(false, "Connection failed")
-                    detailText.text = e.message ?: "Router ဆက်သွယ်မှု မအောင်မြင်ပါ"
-                    Toast.makeText(this, "DWR-M920 Wi-Fi ချိတ်ထားမှုနှင့် Router Login ကို စစ်ပါ။", Toast.LENGTH_LONG).show()
-                    if (credentialStore.load() == null) showLoginDialog()
+                setBusy(false, "Router page မဖွင့်နိုင်ပါ")
+                detailText.text = ready.exceptionOrNull()?.message ?: "WebView load failed"
+                return@RouterWebView
+            }
+            clientLogin(client = api ?: return@RouterWebView, username = username, password = password)
+        }
+        api = client
+        if (!routerWebViewAdded) {
+            client.view().apply { alpha = 0f; isFocusable = false }
+            root.addView(client.view(), LinearLayout.LayoutParams(1, 1))
+            routerWebViewAdded = true
+        }
+    }
+
+    private fun clientLogin(client: RouterWebView, username: String, password: String) {
+        client.login(username, password) { result ->
+            connecting = false
+            if (result.isFailure) {
+                connected = false
+                setBusy(false, "Login မအောင်မြင်ပါ")
+                detailText.text = result.exceptionOrNull()?.message ?: "Router Login failed"
+                return@login
+            }
+            credentialStore.save(username, password)
+            connected = true
+            client.readSnapshot { snapshotResult ->
+                if (snapshotResult.isSuccess) {
+                    setBusy(false, "Connected • DWR-M920")
+                    applySnapshot(snapshotResult.getOrThrow())
+                    Toast.makeText(this, "Router Login အောင်မြင်ပါပြီ", Toast.LENGTH_SHORT).show()
+                } else {
+                    setBusy(false, "Login OK • Data read failed")
+                    detailText.text = snapshotResult.exceptionOrNull()?.message ?: "AT data read failed"
                 }
-            } finally { connecting = false }
+            }
         }
     }
 
@@ -264,23 +276,16 @@ class MainActivity : Activity() {
             if (saved != null) connectRouter(saved.first, saved.second) else showLoginDialog()
             return
         }
-        setBusy(true, "Reading live router data…")
-        executor.execute {
-            try {
-                val snapshot = client.readSnapshot()
-                runOnUiThread {
-                    setBusy(false, "Connected • Updated just now")
-                    applySnapshot(snapshot)
-                }
-            } catch (e: Exception) {
+        setBusy(true, "Reading AT data with the existing Web Session…")
+        client.readSnapshot { result ->
+            if (result.isSuccess) {
+                connected = true
+                setBusy(false, "Connected • Updated just now")
+                applySnapshot(result.getOrThrow())
+            } else {
                 connected = false
-                runOnUiThread {
-                    setBusy(false, "Session expired / router unavailable")
-                    detailText.text = e.message ?: "Refresh failed"
-                    Toast.makeText(this, "Router ပြတ်တောက်နေပါသည်။ ပြန်ချိတ်ဆက်နေပါသည်။", Toast.LENGTH_LONG).show()
-                    val saved = credentialStore.load()
-                    if (saved != null) connectRouter(saved.first, saved.second) else showLoginDialog()
-                }
+                setBusy(false, "Router Session / AT response error")
+                detailText.text = result.exceptionOrNull()?.message ?: "Refresh failed"
             }
         }
     }
@@ -321,6 +326,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         handler.removeCallbacks(autoRefresh)
         executor.shutdownNow()
+        api?.destroy()
         super.onDestroy()
     }
 }
